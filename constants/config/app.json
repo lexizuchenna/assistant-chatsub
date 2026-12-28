@@ -1,0 +1,5 @@
+{
+  "confirmationTtlSeconds": 300,
+  "aiConfidenceThreshold": 0.75,
+  "healthCacheTtlSeconds": 30
+}

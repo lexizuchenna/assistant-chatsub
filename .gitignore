@@ -1,0 +1,18 @@
+# ChatSub secrets: never commit plain env files
+.env
+.env.*
+!.env.example
+infra/secrets/*.env
+!infra/secrets/*.env.sops
+*.agekey
+age-key.txt
+.venv
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
