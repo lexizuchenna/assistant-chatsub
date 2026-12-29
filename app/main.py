@@ -1,7 +1,9 @@
 from fastapi import FastAPI
+
 from lib.env import settings
 
 app = FastAPI(title="ChatSub Assistant")
+
 
 @app.get("/health")
 async def health() -> dict[str, str]:
