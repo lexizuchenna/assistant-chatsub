@@ -70,6 +70,8 @@ jobs:
           previous=$(readlink -f "$base/current" 2>/dev/null || true)
           sudo mkdir -p "$release"
           sudo tar -xzf /tmp/assistant-release.tgz -C "$release"
+          sudo chmod o+x /srv/chatsub "/srv/chatsub/assistant" "$base" "$base/releases" "$release"
+          sudo chown -R ubuntu:ubuntu "$release"
           cd "$release"
           sudo env UV_PYTHON_INSTALL_DIR=/opt/uv/python UV_CACHE_DIR=/opt/uv/cache /usr/local/bin/uv sync --frozen --no-dev
           sudo chown -R chatsub:chatsub "$release"
@@ -89,6 +91,6 @@ jobs:
             fi
             exit 1
           fi
-          ls -dt "$base"/releases/* | tail -n +6 | xargs -r sudo rm -rf
+          sudo find "$base/releases" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | tail -n +6 | cut -d' ' -f2- | xargs -r sudo rm -rf
           rm -f /tmp/assistant-release.tgz /tmp/chatsub.env
           REMOTE
