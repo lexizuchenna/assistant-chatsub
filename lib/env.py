@@ -1,5 +1,6 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env.local", extra="ignore")
     app_env: str = "development"
@@ -9,5 +10,6 @@ class Settings(BaseSettings):
     assistant_service_secret: str = "change_me_long_random_secret"
     openai_api_key: str = ""
     openai_model: str = "gpt-6-luna"
+
 
 settings = Settings()

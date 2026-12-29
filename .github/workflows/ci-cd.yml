@@ -1,0 +1,100 @@
+name: Assistant CI/CD
+on:
+  pull_request:
+  push:
+    branches: [staging, main]
+concurrency:
+  group: assistant-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+      - name: Secret scan
+        run: |
+          pattern='(sk_''live_|sk_''test_|AGE-SECRET''-KEY-|BEGIN (RSA |OPENSSH |EC )?PRIVATE'' KEY|postgres(ql)?://[^[:space:]]+:[^[:space:]@]+@|gh''p_[A-Za-z0-9]{20,}|github_''pat_)'
+          files=$(git ls-files | grep -Ev '(\.env\.sops$|^\.env\.example$|^scripts/check-secrets\.sh$)' || true)
+          if [[ -n "$files" ]] && echo "$files" | xargs grep -EIl "$pattern" >/dev/null; then
+            echo "Possible secret found in tracked files" >&2; exit 1
+          fi
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy app lib channels core_client parser ai conversation
+      - run: uv run pytest
+      - run: uvx pip-audit
+  deploy:
+    if: github.event_name == 'push'
+    needs: ci
+    runs-on: ubuntu-latest
+    environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+    env:
+      DEPLOY_ENV: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+      PORT: ${{ github.ref_name == 'main' && '8000' || '8001' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SOPS and cloudflared
+        run: |
+          curl -fsSL -o /tmp/sops https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64
+          chmod +x /tmp/sops
+          curl -fsSL -o /tmp/cloudflared.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
+          sudo dpkg -i /tmp/cloudflared.deb
+      - name: Decrypt env
+        env: { SOPS_AGE_KEY: "${{ secrets.SOPS_AGE_KEY }}" }
+        run: /tmp/sops --decrypt --input-type dotenv --output-type dotenv "infra/secrets/${DEPLOY_ENV}.env.sops" > /tmp/chatsub.env
+      - name: Prepare SSH
+        env: { DEPLOY_SSH_KEY: "${{ secrets.ASSISTANT_DEPLOY_SSH_KEY }}" }
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          cat > ~/.ssh/config <<'SSH'
+          Host chatsub-assistant
+            HostName cs-ssh.retospotless.co.uk
+            User ubuntu
+            IdentityFile ~/.ssh/deploy_key
+            StrictHostKeyChecking accept-new
+            ProxyCommand cloudflared access ssh --hostname %h
+          SSH
+      - name: Deploy to Azure assistant
+        run: |
+          tar -czf /tmp/assistant-release.tgz app constants channels core_client parser ai conversation lib pyproject.toml uv.lock
+          scp /tmp/assistant-release.tgz /tmp/chatsub.env chatsub-assistant:/tmp/
+          ssh chatsub-assistant \
+            "DEPLOY_ENV='$DEPLOY_ENV' PORT='$PORT' SHA='${{ github.sha }}' bash -s" <<'REMOTE'
+          set -euo pipefail
+          base="/srv/chatsub/assistant/$DEPLOY_ENV"
+          release="$base/releases/$(date +%Y%m%d%H%M%S)-${SHA:0:7}"
+          previous=$(readlink -f "$base/current" 2>/dev/null || true)
+          sudo mkdir -p "$release"
+          sudo tar -xzf /tmp/assistant-release.tgz -C "$release"
+          sudo chmod o+x /srv/chatsub "/srv/chatsub/assistant" "$base" "$base/releases" "$release"
+          sudo chown -R ubuntu:ubuntu "$release"
+          cd "$release"
+          env UV_PYTHON_INSTALL_DIR=/opt/uv/python UV_CACHE_DIR=/tmp/chatsub-uv-cache /usr/local/bin/uv sync --frozen --no-dev
+          sudo chown -R chatsub:chatsub "$release"
+          sudo install -m 640 -o root -g chatsub /tmp/chatsub.env "/etc/chatsub/assistant/$DEPLOY_ENV.env"
+          sudo ln -sfn "$release" "$base/current"
+          unit="/etc/systemd/system/chatsub-assistant-$DEPLOY_ENV.service"
+          sudo sed -i "s|^ExecStart=.*|ExecStart=$base/current/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port $PORT --workers 1|" "$unit"
+          sudo systemctl daemon-reload
+          sudo systemctl restart "chatsub-assistant-$DEPLOY_ENV"
+          ok=0
+          for i in $(seq 1 15); do
+            if curl -fsS "http://127.0.0.1:$PORT/health" >/dev/null; then ok=1; break; fi
+            sleep 2
+          done
+          if [[ "$ok" != "1" ]]; then
+            echo "Health check failed, rolling back" >&2
+            sudo journalctl -u "chatsub-assistant-$DEPLOY_ENV" -n 80 --no-pager || true
+            if [[ -n "$previous" && -d "$previous" ]]; then
+              sudo ln -sfn "$previous" "$base/current"
+              sudo systemctl restart "chatsub-assistant-$DEPLOY_ENV" || true
+            fi
+            exit 1
+          fi
+          sudo find "$base/releases" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | tail -n +6 | cut -d' ' -f2- | xargs -r sudo rm -rf
+          rm -f /tmp/assistant-release.tgz /tmp/chatsub.env
+          REMOTE
