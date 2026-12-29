@@ -43,7 +43,7 @@ jobs:
           sudo dpkg -i /tmp/cloudflared.deb
       - name: Decrypt env
         env: { SOPS_AGE_KEY: "${{ secrets.SOPS_AGE_KEY }}" }
-        run: /tmp/sops --decrypt "infra/secrets/${DEPLOY_ENV}.env.sops" > /tmp/chatsub.env
+        run: /tmp/sops --decrypt --input-type dotenv --output-type dotenv "infra/secrets/${DEPLOY_ENV}.env.sops" > /tmp/chatsub.env
       - name: Prepare SSH
         env: { DEPLOY_SSH_KEY: "${{ secrets.ASSISTANT_DEPLOY_SSH_KEY }}" }
         run: |
