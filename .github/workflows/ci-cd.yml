@@ -73,10 +73,13 @@ jobs:
           sudo chmod o+x /srv/chatsub "/srv/chatsub/assistant" "$base" "$base/releases" "$release"
           sudo chown -R ubuntu:ubuntu "$release"
           cd "$release"
-          sudo env UV_PYTHON_INSTALL_DIR=/opt/uv/python UV_CACHE_DIR=/opt/uv/cache /usr/local/bin/uv sync --frozen --no-dev
+          env UV_PYTHON_INSTALL_DIR=/opt/uv/python UV_CACHE_DIR=/tmp/chatsub-uv-cache /usr/local/bin/uv sync --frozen --no-dev
           sudo chown -R chatsub:chatsub "$release"
           sudo install -m 640 -o root -g chatsub /tmp/chatsub.env "/etc/chatsub/assistant/$DEPLOY_ENV.env"
           sudo ln -sfn "$release" "$base/current"
+          unit="/etc/systemd/system/chatsub-assistant-$DEPLOY_ENV.service"
+          sudo sed -i "s|^ExecStart=.*|ExecStart=$base/current/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port $PORT --workers 1|" "$unit"
+          sudo systemctl daemon-reload
           sudo systemctl restart "chatsub-assistant-$DEPLOY_ENV"
           ok=0
           for i in $(seq 1 15); do
@@ -85,6 +88,7 @@ jobs:
           done
           if [[ "$ok" != "1" ]]; then
             echo "Health check failed, rolling back" >&2
+            sudo journalctl -u "chatsub-assistant-$DEPLOY_ENV" -n 80 --no-pager || true
             if [[ -n "$previous" && -d "$previous" ]]; then
               sudo ln -sfn "$previous" "$base/current"
               sudo systemctl restart "chatsub-assistant-$DEPLOY_ENV" || true
